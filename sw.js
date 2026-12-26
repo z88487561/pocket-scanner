@@ -1,4 +1,4 @@
-const CACHE_NAME = 'document-scanner-v11';
+const CACHE_NAME = 'document-scanner-v14';
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png'];
 // 跨網域靜態資源白名單：只快取這些網址（cache-first），其他跨網域請求一律不攔截
 const CDN_ASSETS = ['https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.9.0-release.1/dist/opencv.js'];
@@ -49,6 +49,9 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-  if (CDN_ASSETS.includes(url.href)) event.respondWith(cacheFirst(request));
+  // 模型與推論引擎很大：快取優先。更換檔案時改 ds-assets-v1 名稱
+  if (url.origin === self.location.origin && /\/(vendor|models)\//.test(url.pathname))
+    event.respondWith(caches.open('ds-assets-v1').then(async c => { const hit = await c.match(request); if (hit) return hit; const res = await fetch(request); if (res.ok) c.put(request, res.clone()); return res; }));
+  else if (CDN_ASSETS.includes(url.href)) event.respondWith(cacheFirst(request));
   else if (url.origin === self.location.origin) event.respondWith(networkFirst(request));
 });

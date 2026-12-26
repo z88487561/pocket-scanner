@@ -68,7 +68,7 @@ canvas{max-width:100%;height:auto;display:block}
   <section id="homeView" class="panel">
     <div class="intro"><h2>把紙本變成清晰的數位文件</h2><p>圖片會在此裝置上處理；匯出 PDF 後即可保存文件。</p></div>
     <div class="actions">
-      <label class="btn pri">選擇圖片<input id="file" type="file" accept="image/*" hidden></label>
+      <label class="btn pri">選擇圖片（可多選）<input id="file" type="file" accept="image/*" multiple hidden></label>
       <label class="btn">拍攝文件<input id="cam" type="file" accept="image/*" capture="environment" hidden></label>
     </div>
     <div class="divider">多頁文件</div>
@@ -112,6 +112,8 @@ canvas{max-width:100%;height:auto;display:block}
       <button data-f="bw" class="flt" type="button" title="先校正紙面亮度，再依局部對比轉成黑白">黑白</button>
       <label id="scanLevelWrap" style="display:inline-flex;align-items:center;gap:6px;font-size:13px">濃淡
         <input id="scanLevel" type="range" min="90" max="160" value="120" style="width:110px"></label>
+      <label id="bwWrap" style="display:none;align-items:center;gap:6px;font-size:13px">黑白濃淡
+        <select id="bwLevel"><option value="24">淡（少雜點）</option><option value="15" selected>標準</option><option value="8">濃（保留淡字）</option></select></label>
       <span id="formWrap" style="display:none;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px">
         <label style="display:inline-flex;align-items:center;gap:6px" title="越高，紅/橙/黃/綠色的印刷線條與底色越淡">表單色淡化 <input id="formFade" type="range" min="0" max="100" value="90" style="width:100px"></label>
         <label style="display:inline-flex;align-items:center;gap:6px" title="越高，黑色印刷字越淡，藍/藍紫色手寫越突出">筆跡強調 <input id="formEmph" type="range" min="0" max="100" value="0" style="width:100px"></label>
@@ -132,7 +134,7 @@ let cvReady = false, src = null, pts = [], S = 1, drag = -1;
 const FILTERS = ['orig','enh','gray','scan','form','bw'];
 function pref(key, fallback) { try { const v = localStorage.getItem('docscan.' + key); return v === null ? fallback : v; } catch (error) { return fallback; } }
 function setPref(key, value) { try { localStorage.setItem('docscan.' + key, String(value)); } catch (error) {} }
-function savedFilter() { const f = pref('filter', 'scan'); return FILTERS.includes(f) ? f : 'scan'; }
+function savedFilter() { const f = pref('filter2', 'bw'); return FILTERS.includes(f) ? f : 'bw'; }
 let warped = null, filter = savedFilter(), rot = 0, pages = [];
 
 function ready() {
@@ -149,9 +151,8 @@ else if (window.cv) {
 }
 else status('掃描引擎載入失敗，請確認網路連線後重新整理。', true);
 
-async function load(file) {
-  if (!file) return;
-  try {
+let curFile = null, editIndex = -1;
+async function decode(file) {
     if (!file.type.startsWith('image/')) throw new Error('請選擇圖片檔案。');
     const bmp = await createImageBitmap(file, {imageOrientation:'from-image'});
     const k = Math.min(1, 3000 / Math.max(bmp.width, bmp.height));
@@ -162,7 +163,12 @@ async function load(file) {
     if (!context) throw new Error('無法建立圖片處理畫布。');
     context.drawImage(bmp, 0, 0, next.width, next.height);
     bmp.close();
-    src = next;
+    return next;
+}
+async function load(file) {
+  if (!file) return;
+  try {
+    src = await decode(file); curFile = file; editIndex = -1;
     $('homeView').classList.add('hide');
     $('resView').classList.add('hide');
     $('editView').classList.remove('hide');
@@ -175,7 +181,41 @@ async function load(file) {
     $('cam').value = '';
   }
 }
-$('file').addEventListener('change', e => load(e.target.files[0]));
+// 批次：逐張偵測、拉正、套濾鏡後直接加入頁面清單
+async function batch(files) {
+  if (!cvReady) { status('掃描引擎尚未就緒，請稍候再選一次。', true); $('file').value = ''; return; }
+  document.body.style.pointerEvents = 'none';
+  const check = [], failed = [];
+  try {
+    for (let i = 0; i < files.length; i++) {
+      try {
+        src = await decode(files[i]); curFile = files[i]; editIndex = -1; warped = null;
+        $('homeView').classList.add('hide'); $('resView').classList.add('hide'); $('editView').classList.remove('hide');
+        resetPts(); layout();
+        if (!await detect(false)) { pts = [[0, 0], [src.width, 0], [src.width, src.height], [0, src.height]]; check.push(pages.length + 1); }
+        warp();
+        if (!warped) throw new Error('拉正失敗');
+        pages.push(makePage()); updatePages();
+      } catch (error) { console.warn(error); failed.push(files[i].name); }
+      status(`批次處理中 ${i + 1} / ${files.length}`);
+      await new Promise(r => setTimeout(r, 30));
+    }
+  } finally {
+    document.body.style.pointerEvents = ''; $('file').value = '';
+  }
+  returnToPicker(`批次完成，共 ${pages.length} 頁。點縮圖可重新調整。` +
+    (check.length ? `第 ${check.join('、')} 頁未偵測到邊緣（使用整張）。` : '') +
+    (failed.length ? `無法處理：${failed.join('、')}` : ''));
+}
+function makePage() {
+  const o = $('out'), k = Math.min(1, 2480 / Math.max(o.width, o.height)); // A4 300dpi，避免手機記憶體不足
+  const page = document.createElement('canvas');
+  page.width = Math.round(o.width * k); page.height = Math.round(o.height * k);
+  page.getContext('2d').drawImage(o, 0, 0, page.width, page.height);
+  page.file = curFile;
+  return page;
+}
+$('file').addEventListener('change', e => { const f = [...e.target.files]; if (f.length > 1) batch(f); else load(f[0]); });
 $('cam').addEventListener('change', e => load(e.target.files[0]));
 
 function resetPts() {
@@ -435,7 +475,52 @@ function extendEdgesByColor(rgba, quad0, ref) {
   } finally { tmps.forEach(x => x.delete()); }
 }
 
-function detect(autoWarp = false) {
+/* DocAligner 四角模型 (Apache-2.0, DocsaidLab) */
+let modelP = null;
+function unb64(id) { const s = atob(document.getElementById(id).textContent), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return a; }
+function loadModel() {
+  return modelP || (modelP = (async () => {
+    const inline = !!document.getElementById('b-model');   // 單檔版已內嵌
+    if (!window.ort) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = './vendor/ort.wasm.min.js'; s.onload = ok; s.onerror = no; document.head.appendChild(s); });
+    ort.env.wasm.numThreads = 1;
+    if (inline) { ort.env.wasm.wasmPaths = { mjs: URL.createObjectURL(new Blob([unb64('b-mjs')], { type: 'text/javascript' })) }; ort.env.wasm.wasmBinary = unb64('b-wasm'); }
+    else ort.env.wasm.wasmPaths = new URL('./vendor/', location.href).href;
+    return ort.InferenceSession.create(inline ? unb64('b-model') : './models/docaligner.onnx', { executionProviders: ['wasm'] });
+  })().catch(e => { modelP = null; throw e; }));
+}
+async function modelQuad(img) {
+  const session = await loadModel(), N = 256, W = img.width, H = img.height, pad = Math.round(Math.max(W, H) * 0.1);
+  const c = document.createElement('canvas'); c.width = c.height = N;
+  const x = c.getContext('2d', { willReadFrequently: true }), sx = N / (W + 2 * pad), sy = N / (H + 2 * pad);
+  x.fillStyle = '#000'; x.fillRect(0, 0, N, N); x.imageSmoothingQuality = 'high'; x.drawImage(img, pad * sx, pad * sy, W * sx, H * sy);
+  const px = x.getImageData(0, 0, N, N).data, input = new Float32Array(3 * N * N);
+  for (let i = 0; i < N * N; i++) for (let k = 0; k < 3; k++) input[k * N * N + i] = px[i * 4 + 2 - k] / 255;
+  const out = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, N, N]) });
+  const hm = out[session.outputNames[0]], [, n, h, w] = hm.dims, d = hm.data, quad = [];
+  for (let k = 0; k < n; k++) {
+    let max = 0, sum = 0, mx = 0, my = 0;
+    for (let i = 0; i < w * h; i++) max = Math.max(max, d[k * w * h + i]);
+    if (max < 0.3) return null;
+    for (let i = 0; i < w * h; i++) { const v = d[k * w * h + i]; if (v > max * 0.5) { sum += v; mx += v * (i % w + 0.5); my += v * (Math.floor(i / w) + 0.5); } }
+    quad.push([Math.min(W, Math.max(0, mx / sum / w * (W + 2 * pad) - pad)), Math.min(H, Math.max(0, my / sum / h * (H + 2 * pad) - pad))]);
+  }
+  let a = 0; quad.forEach((p, i) => { const q = quad[(i + 1) % 4]; a += p[0] * q[1] - q[0] * p[1]; });
+  return Math.abs(a) / 2 > W * H * 0.05 ? quad : null;
+}
+async function detect(autoWarp = false) {
+  if (!cvReady || !src) return false;
+  status('正在偵測文件邊緣…');
+  const img = src;
+  let q = null;
+  try { q = await modelQuad(img); } catch (error) { console.warn('模型偵測失敗，改用舊方法', error); }
+  if (src !== img) return false;            // 偵測期間換了照片
+  if (!q) return detectClassic(autoWarp);
+  pts = orderPts(q);
+  if (autoWarp) warp(); else status('已偵測到文件，可拖曳四角微調。');
+  draw();
+  return true;
+}
+function detectClassic(autoWarp) {
   if (!cvReady || !src) return false;
   status('正在偵測文件邊緣…');
   const k = 600 / Math.max(src.width,src.height), t = document.createElement('canvas');
@@ -547,6 +632,7 @@ $('btnFull').addEventListener('click',()=>{
 });
 $('btnBack').addEventListener('click',()=>{$('resView').classList.add('hide');$('editView').classList.remove('hide');layout();});
 function returnToPicker(message) {
+  editIndex=-1;
   src=null;warped=null;pts=[];rot=0;filter=savedFilter();
   $('resView').classList.add('hide');$('editView').classList.add('hide');$('homeView').classList.remove('hide');
   if(message)status(message);
@@ -645,9 +731,34 @@ function formFilter(rgba, lo, fade, emph) {
   } finally { tmps.forEach(x => x.delete()); }
 }
 
+// 黑白（掃描器風格）：最暗色頻 → 除以紙面背景去陰影 → 局部門檻柔邊過渡
+function bwFilter(g, C, rgba) {
+  const s = rgba.data, d0 = g.data;
+  for (let i = 0; i < d0.length; i++) d0[i] = Math.min(s[i * 4], s[i * 4 + 1], s[i * 4 + 2]); // 藍筆、紅格線都保得住
+  if (Math.min(g.cols, g.rows) < 1500) cv.resize(g, g, new cv.Size(g.cols * 2, g.rows * 2), 0, 0, cv.INTER_CUBIC);
+  const sm = new cv.Mat(), bg = new cv.Mat(), mean = new cv.Mat();
+  const k = 300 / Math.max(g.cols, g.rows), el = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(21, 21));
+  try {
+    cv.resize(g, sm, new cv.Size(Math.round(g.cols * k), Math.round(g.rows * k)), 0, 0, cv.INTER_AREA);
+    cv.morphologyEx(sm, sm, cv.MORPH_CLOSE, el);
+    cv.GaussianBlur(sm, sm, new cv.Size(0, 0), 7);
+    cv.resize(sm, bg, new cv.Size(g.cols, g.rows), 0, 0, cv.INTER_LINEAR);
+    cv.divide(g, bg, g, 255, cv.CV_8U);
+    const block = Math.max(15, Math.round(Math.min(g.cols, g.rows) / 30)) | 1;
+    cv.GaussianBlur(g, mean, new cv.Size(block, block), 0);
+    const d = g.data, m = mean.data;
+    for (let i = 0; i < d.length; i++) {
+      // 門檻限制在 150~218：大色塊不會被掏空（反白字留得住），白紙上也不會冒雜點
+      const t = Math.min(218, Math.max(150, m[i] - C)), v = (d[i] - t) / 30 + 0.5;
+      d[i] = v <= 0 ? 0 : v >= 1 ? 255 : v * 255;
+    }
+  } finally { [sm, bg, mean, el].forEach(x => x.delete()); }
+}
+
 function render() {
   if(!warped)return;
   $('scanLevelWrap').style.display=(filter==='scan'||filter==='form')?'inline-flex':'none';
+  $('bwWrap').style.display=filter==='bw'?'inline-flex':'none';
   $('formWrap').style.display=filter==='form'?'inline-flex':'none';
   let m,o,g,channels,hsv,rgb;
   try {
@@ -673,11 +784,7 @@ function render() {
     else if(filter==='gray'){cv.cvtColor(m,g,cv.COLOR_RGBA2GRAY);cv.cvtColor(g,o,cv.COLOR_GRAY2RGBA);}
     else {
       cv.cvtColor(m,g,cv.COLOR_RGBA2GRAY);
-      cv.medianBlur(g,g,3);
-      const smallest=Math.min(g.cols,g.rows);
-      const blockSize=Math.min(41,smallest%2===0?smallest-1:smallest);
-      if(blockSize>=3)cv.adaptiveThreshold(g,g,255,cv.ADAPTIVE_THRESH_GAUSSIAN_C,cv.THRESH_BINARY,blockSize,8);
-      else cv.threshold(g,g,0,255,cv.THRESH_BINARY+cv.THRESH_OTSU);
+      bwFilter(g,Number($('bwLevel').value),m);
       cv.cvtColor(g,o,cv.COLOR_GRAY2RGBA);
     }
     const tmp=document.createElement('canvas');cv.imshow(tmp,o);
@@ -691,8 +798,10 @@ function render() {
     [m,o,g,hsv,rgb].forEach(value=>{if(value)value.delete();});
   }
 }
+$('bwLevel').value=pref('bw2','15')||'15';
+$('bwLevel').addEventListener('change',()=>{setPref('bw2',$('bwLevel').value);render();});
 document.querySelectorAll('.flt').forEach(button=>button.addEventListener('click',()=>{
-  filter=button.dataset.f;setPref('filter',filter);document.querySelectorAll('.flt').forEach(x=>x.classList.toggle('on',x===button));render();
+  filter=button.dataset.f;setPref('filter2',filter);document.querySelectorAll('.flt').forEach(x=>x.classList.toggle('on',x===button));render();
 }));
 [['scanLevel','level'],['formFade','fade'],['formEmph','emph']].forEach(([id,key])=>{   // 滑桿設定會記住，下一張照片沿用
   const el=$(id),v=Number(pref(key,el.value));
@@ -715,8 +824,10 @@ function updatePages() {
   const holder=$('pages');holder.replaceChildren();
   pages.forEach((page,index)=>{
     const card=document.createElement('div');card.className='page-card';
-    const thumb=document.createElement('canvas');thumb.width=page.width;thumb.height=page.height;
-    thumb.getContext('2d').drawImage(page,0,0);
+    const thumb=document.createElement('canvas');const k=Math.min(1,360/Math.max(page.width,page.height));thumb.width=Math.round(page.width*k);thumb.height=Math.round(page.height*k);
+    thumb.getContext('2d').drawImage(page,0,0,thumb.width,thumb.height);
+    thumb.title='點一下重新調整';thumb.style.cursor='pointer';
+    thumb.addEventListener('click',async()=>{await load(page.file);editIndex=index;});
     const no=document.createElement('span');no.className='page-no';no.textContent=String(index+1);
     card.append(thumb,no);holder.append(card);
   });
@@ -724,8 +835,9 @@ function updatePages() {
   $('savePdf').textContent=`匯出 PDF（${pages.length} 頁）`;
 }
 $('btnAddPage').addEventListener('click',()=>{
-  const page=document.createElement('canvas');page.width=$('out').width;page.height=$('out').height;
-  page.getContext('2d').drawImage($('out'),0,0);pages.push(page);updatePages();
+  const page=makePage();
+  if(editIndex>=0&&editIndex<pages.length)pages[editIndex]=page;else pages.push(page);
+  editIndex=-1;updatePages();
   returnToPicker(`已加入 PDF 第 ${pages.length} 頁，可繼續拍攝或匯出 PDF。`);
 });
 $('clearPages').addEventListener('click',()=>{
