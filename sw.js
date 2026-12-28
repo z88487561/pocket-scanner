@@ -1,4 +1,4 @@
-const CACHE_NAME = 'document-scanner-v14';
+const CACHE_NAME = 'document-scanner-v15';
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png'];
 // 跨網域靜態資源白名單：只快取這些網址（cache-first），其他跨網域請求一律不攔截
 const CDN_ASSETS = ['https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.9.0-release.1/dist/opencv.js'];
@@ -6,7 +6,7 @@ const CDN_ASSETS = ['https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.9.0-rel
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
-    await cache.addAll(APP_SHELL);                       // 必要：失敗則安裝失敗
+    await cache.addAll(APP_SHELL.map(u => new Request(u, {cache: 'reload'})));                       // 必要：失敗則安裝失敗
     // OpenCV 約 10 MB：預先快取，但失敗（例如網路不穩）不應讓安裝失敗，之後第一次載入時會補快取
     await Promise.allSettled(CDN_ASSETS.map(url => cache.add(new Request(url, {mode: 'cors'}))));
   })());

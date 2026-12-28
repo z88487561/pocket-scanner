@@ -909,7 +909,7 @@ if('serviceWorker' in navigator&&location.protocol!=='file:'){
    C.mount：觸發按鈕放進頁面自己的版面（沿用頁面的 class）；找不到容器才退回浮動 ⚙。
    C.th / C.thd：對話框配色（可寫 var(--頁面變數)）；C.thd 為深色時的覆蓋，C.dk 為判斷深色的選擇器。 */
 (function(){
-var C={"name": "文件掃描", "install": false, "ls": ["docscan."], "idb": [], "cache": ["document-scanner-"], "mount": {"sel": "header", "label": "⚙"}, "th": {"bg": "var(--card)", "fg": "var(--fg)", "mu": "var(--mut)", "bd": "var(--line)", "ac": "var(--pri)", "acfg": "#fff", "dan": "#dc2626", "nb": "var(--soft)", "r": "16px"}};
+var C={"name": "文件掃描", "install": false, "ls": ["docscan."], "idb": [], "cache": ["document-scanner-", "ds-assets-"], "mount": {"sel": "header", "label": "⚙"}, "th": {"bg": "var(--card)", "fg": "var(--fg)", "mu": "var(--mut)", "bd": "var(--line)", "ac": "var(--pri)", "acfg": "#fff", "dan": "#dc2626", "nb": "var(--soft)", "r": "16px"}};
 if(window.PWAManage)return;
 var dip=null,host,sr,trig,wiping=false;
 var sa=function(){try{return matchMedia('(display-mode: standalone)').matches||navigator.standalone===true}catch(e){return false}};
