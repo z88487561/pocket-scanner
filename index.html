@@ -48,17 +48,24 @@ canvas{max-width:100%;height:auto;display:block}
 .result-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
 .result-top .bar{justify-content:flex-end}
 .count{font-size:12px;color:var(--mut);font-weight:500;white-space:nowrap}
-.pages{display:flex;gap:10px;overflow-x:auto;padding:2px 1px 8px}
-.page-card{position:relative;flex:0 0 82px;height:100px;border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:5px}
-.page-card canvas{width:100%;height:100%;object-fit:contain}
-.page-no{position:absolute;left:5px;bottom:5px;background:#20242cbb;color:white;padding:1px 6px;border-radius:20px;font-size:11px}
+.pages{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:8px;padding:2px 1px 8px}
+.page-card{position:relative;min-width:0;border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:3px}
+.page-card canvas{display:block;width:100%;height:100px;object-fit:contain}
+.page-no{position:absolute;left:5px;top:5px;background:#20242cbb;color:white;padding:1px 6px;border-radius:20px;font-size:11px}
 .hide{display:none!important}
 .error{color:#c0392b!important}
 @media(max-width:600px){main{padding:16px 14px calc(28px + env(safe-area-inset-bottom))}header{margin-bottom:20px}.panel{padding:16px;border-radius:16px}.intro h2{font-size:21px}.bar{gap:7px}button,label.btn{padding:9px 11px}.result-top{display:block}.result-top .bar{justify-content:flex-start}}
 @media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#14171d;--fg:#edf0f5;--card:#1e222b;--line:#343a46;--pri:#7898ff;--mut:#a3adbd;--soft:#252e49;--shadow:0 12px 32px #0003}}
+#busy{position:fixed;inset:0;z-index:50;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:rgba(0,0,0,.55);color:#fff}
+#busy[hidden]{display:none}
+#busy i{width:40px;height:40px;border:4px solid #fff5;border-top-color:#fff;border-radius:50%;animation:spin .8s linear infinite;will-change:transform}
+@keyframes spin{to{transform:rotate(360deg)}}
+.page-tools{display:flex;justify-content:center;gap:4px;margin-top:4px}
+.page-tools button{min-width:29px;min-height:32px;padding:0}
 </style>
 </head>
 <body>
+<div id="busy" hidden><i></i><span id="busyText"></span></div>
 <main>
   <header>
     <div class="brand"><img src="./icon.svg" alt=""><div><h1>文件掃描</h1><p class="subtitle">拍攝、拉正並整理成 PDF</p></div></div>
@@ -81,6 +88,7 @@ canvas{max-width:100%;height:auto;display:block}
   </section>
 
   <section id="editView" class="panel hide">
+    <div class="bar"><button class="btnHome" type="button">← 返回首頁</button></div>
     <div class="section-head"><h2>調整文件範圍</h2><span class="count">拖曳四角以校正</span></div>
     <div class="bar">
       <button id="btnReplaceEdit" type="button">重新選照片</button>
@@ -93,6 +101,7 @@ canvas{max-width:100%;height:auto;display:block}
   </section>
 
   <section id="resView" class="panel hide">
+    <div class="bar"><button class="btnHome" type="button">← 返回首頁</button></div>
     <div class="result-top">
       <div class="section-head"><h2>掃描結果</h2></div>
       <div class="bar">
@@ -152,10 +161,14 @@ else if (window.cv) {
 else status('掃描引擎載入失敗，請確認網路連線後重新整理。', true);
 
 let curFile = null, editIndex = -1;
+// 讓瀏覽器先畫出提示，再執行耗時運算
+const paint = () => new Promise(r => { requestAnimationFrame(() => setTimeout(r, 0)); setTimeout(r, 100); });
+const busy = text => { $('busy').hidden = !text; $('busyText').textContent = text || ''; };
+async function busyRun(text, fn) { busy(text); await paint(); try { await fn(); } finally { busy(''); } }
 async function decode(file) {
     if (!file.type.startsWith('image/')) throw new Error('請選擇圖片檔案。');
     const bmp = await createImageBitmap(file, {imageOrientation:'from-image'});
-    const k = Math.min(1, 3000 / Math.max(bmp.width, bmp.height));
+    const k = Math.min(1, 2480 / Math.max(bmp.width, bmp.height));
     const next = document.createElement('canvas');
     next.width = Math.max(1, Math.round(bmp.width * k));
     next.height = Math.max(1, Math.round(bmp.height * k));
@@ -168,15 +181,17 @@ async function decode(file) {
 async function load(file) {
   if (!file) return;
   try {
+    busy('處理圖片中…'); await paint();
     src = await decode(file); curFile = file; editIndex = -1;
     $('homeView').classList.add('hide');
     $('resView').classList.add('hide');
     $('editView').classList.remove('hide');
     resetPts(); layout();
-    if (cvReady) detect(true); else status('圖片已載入，等待掃描引擎…');
+    if (cvReady) { await paint(); await detect(true); } else status('圖片已載入，等待掃描引擎…');
   } catch (error) {
     status(error.message || '圖片讀取失敗，請換一張圖片再試。', true);
   } finally {
+    busy('');
     $('file').value = '';
     $('cam').value = '';
   }
@@ -184,35 +199,35 @@ async function load(file) {
 // 批次：逐張偵測、拉正、套濾鏡後直接加入頁面清單
 async function batch(files) {
   if (!cvReady) { status('掃描引擎尚未就緒，請稍候再選一次。', true); $('file').value = ''; return; }
-  document.body.style.pointerEvents = 'none';
   const check = [], failed = [];
   try {
     for (let i = 0; i < files.length; i++) {
+      busy(`批次處理中 ${i + 1} / ${files.length}`); await paint();
       try {
         src = await decode(files[i]); curFile = files[i]; editIndex = -1; warped = null;
         $('homeView').classList.add('hide'); $('resView').classList.add('hide'); $('editView').classList.remove('hide');
         resetPts(); layout();
         if (!await detect(false)) { pts = [[0, 0], [src.width, 0], [src.width, src.height], [0, src.height]]; check.push(pages.length + 1); }
+        await paint();
         warp();
         if (!warped) throw new Error('拉正失敗');
-        pages.push(makePage()); updatePages();
+        pages.push(await makePage()); updatePages();
       } catch (error) { console.warn(error); failed.push(files[i].name); }
-      status(`批次處理中 ${i + 1} / ${files.length}`);
-      await new Promise(r => setTimeout(r, 30));
     }
   } finally {
-    document.body.style.pointerEvents = ''; $('file').value = '';
+    busy(''); $('file').value = '';
   }
   returnToPicker(`批次完成，共 ${pages.length} 頁。點縮圖可重新調整。` +
     (check.length ? `第 ${check.join('、')} 頁未偵測到邊緣（使用整張）。` : '') +
     (failed.length ? `無法處理：${failed.join('、')}` : ''));
 }
-function makePage() {
-  const o = $('out'), k = Math.min(1, 2480 / Math.max(o.width, o.height)); // A4 300dpi，避免手機記憶體不足
-  const page = document.createElement('canvas');
-  page.width = Math.round(o.width * k); page.height = Math.round(o.height * k);
-  page.getContext('2d').drawImage(o, 0, 0, page.width, page.height);
-  page.file = curFile;
+async function makePage() {
+  const o = $('out'), k = Math.min(1, 2480 / Math.max(o.width, o.height)); // A4 300dpi
+  const shrink = z => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(o.width * z)); c.height = Math.max(1, Math.round(o.height * z)); c.getContext('2d').drawImage(o, 0, 0, c.width, c.height); return c; };
+  const full = shrink(k), thumb = shrink(Math.min(1, 360 / Math.max(o.width, o.height)));
+  const blob = await new Promise((ok, no) => full.toBlob(x => x ? ok(x) : no(new Error('頁面影像編碼失敗。')), 'image/jpeg', .92));
+  const page = { blob, thumb, file: curFile, width: full.width, height: full.height };
+  full.width = full.height = 0;   // 立即釋放記憶體
   return page;
 }
 $('file').addEventListener('change', e => { const f = [...e.target.files]; if (f.length > 1) batch(f); else load(f[0]); });
@@ -514,6 +529,8 @@ async function detect(autoWarp = false) {
   let q = null;
   try { q = await modelQuad(img); } catch (error) { console.warn('模型偵測失敗，改用舊方法', error); }
   if (src !== img) return false;            // 偵測期間換了照片
+  await paint();
+  if (src !== img) return false;
   if (!q) return detectClassic(autoWarp);
   pts = orderPts(q);
   if (autoWarp) warp(); else status('已偵測到文件，可拖曳四角微調。');
@@ -593,7 +610,7 @@ function detectClassic(autoWarp) {
   draw();
   return false;
 }
-$('btnDetect').addEventListener('click',()=>detect());
+$('btnDetect').addEventListener('click',()=>busyRun('偵測中…',()=>detect(false)));
 $('btnReset').addEventListener('click',()=>{resetPts();draw();});
 
 const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
@@ -621,14 +638,13 @@ function warp() {
   $('editView').classList.add('hide');$('homeView').classList.add('hide');$('resView').classList.remove('hide');
   render();status(`拉正完成：${w} × ${h} px`);
 }
-$('btnWarp').addEventListener('click',warp);
+$('btnWarp').addEventListener('click',()=>busyRun('拉正中…',warp));
 // 整張掃描：四角直接設為整張照片的邊界（不留邊、不偵測），適合幾乎滿版的表單
 $('btnFull').addEventListener('click',()=>{
   if(!src)return;
   const w=src.width,h=src.height;
   pts=[[0,0],[w,0],[w,h],[0,h]];
-  warp();
-  status(`整張掃描完成：${w} × ${h} px（可按「調整四角」重新框選）`);
+  busyRun('處理中…',()=>{warp();status(`整張掃描完成：${w} × ${h} px（可按「調整四角」重新框選）`);});
 });
 $('btnBack').addEventListener('click',()=>{$('resView').classList.add('hide');$('editView').classList.remove('hide');layout();});
 function returnToPicker(message) {
@@ -637,6 +653,11 @@ function returnToPicker(message) {
   $('resView').classList.add('hide');$('editView').classList.add('hide');$('homeView').classList.remove('hide');
   if(message)status(message);
 }
+document.querySelectorAll('.btnHome').forEach(b => b.addEventListener('click', () => {
+  const editing = editIndex >= 0;
+  if (!confirm(editing ? '返回首頁？這次對此頁的調整不會儲存。' : '返回首頁？目前這張尚未加入 PDF，將會捨棄。')) return;
+  returnToPicker(editing ? '已返回首頁，原頁面保持不變。' : '已返回首頁。');
+}));
 function replacePhoto() {
   if(!confirm('捨棄目前這張尚未匯出的照片並重新選擇？已加入 PDF 的頁面不受影響。'))return;
   returnToPicker('請重新選擇或拍攝照片。');
@@ -735,7 +756,8 @@ function formFilter(rgba, lo, fade, emph) {
 function bwFilter(g, C, rgba) {
   const s = rgba.data, d0 = g.data;
   for (let i = 0; i < d0.length; i++) d0[i] = Math.min(s[i * 4], s[i * 4 + 1], s[i * 4 + 2]); // 藍筆、紅格線都保得住
-  if (Math.min(g.cols, g.rows) < 1500) cv.resize(g, g, new cv.Size(g.cols * 2, g.rows * 2), 0, 0, cv.INTER_CUBIC);
+  const up = Math.min(2, 2480 / Math.max(g.cols, g.rows));   // 不超過輸出上限
+  if (Math.min(g.cols, g.rows) < 1500 && up > 1) cv.resize(g, g, new cv.Size(Math.round(g.cols * up), Math.round(g.rows * up)), 0, 0, cv.INTER_CUBIC);
   const sm = new cv.Mat(), bg = new cv.Mat(), mean = new cv.Mat();
   const k = 300 / Math.max(g.cols, g.rows), el = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(21, 21));
   try {
@@ -799,17 +821,17 @@ function render() {
   }
 }
 $('bwLevel').value=pref('bw2','15')||'15';
-$('bwLevel').addEventListener('change',()=>{setPref('bw2',$('bwLevel').value);render();});
+$('bwLevel').addEventListener('change',()=>{setPref('bw2',$('bwLevel').value);busyRun('套用濾鏡…',render);});
 document.querySelectorAll('.flt').forEach(button=>button.addEventListener('click',()=>{
-  filter=button.dataset.f;setPref('filter2',filter);document.querySelectorAll('.flt').forEach(x=>x.classList.toggle('on',x===button));render();
+  filter=button.dataset.f;setPref('filter2',filter);document.querySelectorAll('.flt').forEach(x=>x.classList.toggle('on',x===button));busyRun('套用濾鏡…',render);
 }));
 [['scanLevel','level'],['formFade','fade'],['formEmph','emph']].forEach(([id,key])=>{   // 滑桿設定會記住，下一張照片沿用
   const el=$(id),v=Number(pref(key,el.value));
   if(v>=Number(el.min)&&v<=Number(el.max))el.value=v;
-  el.addEventListener('change',()=>{setPref(key,el.value);render();});
+  el.addEventListener('change',()=>{setPref(key,el.value);busyRun('套用濾鏡…',render);});
 });
 document.querySelectorAll('.flt').forEach(x=>x.classList.toggle('on',x.dataset.f===filter));
-$('btnRot').addEventListener('click',()=>{rot=(rot+1)%4;render();});
+$('btnRot').addEventListener('click',()=>{rot=(rot+1)%4;busyRun('旋轉中…',render);});
 function downloadCanvas(canvas,name,type='image/jpeg',onDownloaded) {
   canvas.toBlob(blob=>{
     if(!blob){status('無法產生下載檔案。',true);return;}
@@ -824,22 +846,26 @@ function updatePages() {
   const holder=$('pages');holder.replaceChildren();
   pages.forEach((page,index)=>{
     const card=document.createElement('div');card.className='page-card';
-    const thumb=document.createElement('canvas');const k=Math.min(1,360/Math.max(page.width,page.height));thumb.width=Math.round(page.width*k);thumb.height=Math.round(page.height*k);
-    thumb.getContext('2d').drawImage(page,0,0,thumb.width,thumb.height);
-    thumb.title='點一下重新調整';thumb.style.cursor='pointer';
-    thumb.addEventListener('click',async()=>{await load(page.file);editIndex=index;});
+    const thumb=page.thumb;thumb.title='點一下重新調整';thumb.style.cursor='pointer';
+    thumb.onclick=async()=>{await load(page.file);editIndex=index;};
     const no=document.createElement('span');no.className='page-no';no.textContent=String(index+1);
-    card.append(thumb,no);holder.append(card);
+    const tools=document.createElement('div');tools.className='page-tools';
+    const tool=(text,label,off,fn)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.setAttribute('aria-label',label);b.disabled=off;b.onclick=fn;tools.append(b);};
+    const move=d=>{[pages[index],pages[index+d]]=[pages[index+d],pages[index]];updatePages();};
+    tool('◀',`第 ${index+1} 頁往前移`,index===0,()=>move(-1));
+    tool('✕',`刪除第 ${index+1} 頁`,false,()=>{if(!confirm(`刪除第 ${index+1} 頁？`))return;pages.splice(index,1);updatePages();status('已刪除頁面。');});
+    tool('▶',`第 ${index+1} 頁往後移`,index===pages.length-1,()=>move(1));
+    card.append(thumb,no,tools);holder.append(card);
   });
   $('savePdf').disabled=pages.length===0;$('clearPages').disabled=pages.length===0;
   $('savePdf').textContent=`匯出 PDF（${pages.length} 頁）`;
 }
-$('btnAddPage').addEventListener('click',()=>{
-  const page=makePage();
+$('btnAddPage').addEventListener('click',()=>busyRun('加入頁面中…',async()=>{
+  const page=await makePage();
   if(editIndex>=0&&editIndex<pages.length)pages[editIndex]=page;else pages.push(page);
   editIndex=-1;updatePages();
   returnToPicker(`已加入 PDF 第 ${pages.length} 頁，可繼續拍攝或匯出 PDF。`);
-});
+}));
 $('clearPages').addEventListener('click',()=>{
   if(!pages.length)return;
   if(!confirm('確定清除目前文件的所有頁面？'))return;
@@ -850,9 +876,7 @@ async function exportPdf() {
   if(!pages.length)return;
   $('savePdf').disabled=true;status('正在建立 PDF…');
   try {
-    const jpegBytes=await Promise.all(pages.map(page=>new Promise((resolve,reject)=>{
-      page.toBlob(blob=>blob?blob.arrayBuffer().then(buffer=>resolve(new Uint8Array(buffer)),reject):reject(new Error('頁面影像編碼失敗。')),'image/jpeg',.92);
-    })));
+    const jpegBytes=await Promise.all(pages.map(async page=>new Uint8Array(await page.blob.arrayBuffer())));
     const objects=[];
     objects[1]=ascii('<< /Type /Catalog /Pages 2 0 R >>');
     const kids=[];
