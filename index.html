@@ -155,9 +155,11 @@ function setPref(key, value) { try { localStorage.setItem('docscan.' + key, Stri
 function savedFilter() { const f = pref('filter2', 'bw'); return FILTERS.includes(f) ? f : 'bw'; }
 let warped = null, filter = savedFilter(), rot = 0, pages = [];
 
+let onReady; const engineReady = new Promise(r => { onReady = r; });
 function ready() {
   if (cvReady) return;
   cvReady = true;
+  onReady();
   status(src ? '掃描引擎就緒，正在偵測文件…' : '掃描引擎就緒，請選擇圖片或拍攝文件。');
   if (src) detect(true);
 }
@@ -262,6 +264,32 @@ async function openPage(index) {
 }
 $('file').addEventListener('change', e => { const f = [...e.target.files]; if (f.length > 1) batch(f); else load(f[0]); });
 $('cam').addEventListener('change', e => load(e.target.files[0]));
+
+// 接收相簿分享的照片（由 sw.js 暫存）
+async function takeShared() {
+  const result = new URLSearchParams(location.search).get('shared');
+  if (!result) return;
+  history.replaceState(null, '', location.pathname);   // 重新整理時不重複匯入
+  try {
+    if (result !== '1') throw new Error('share');
+    const cache = await caches.open('pocket-scanner-share');
+    const keys = (await cache.keys()).sort((a, b) => a.url.split('/').pop() - b.url.split('/').pop());
+    const files = [];
+    for (const key of keys) {
+      const res = await cache.match(key), blob = await res.blob();
+      files.push(new File([blob], decodeURIComponent(res.headers.get('X-Name') || 'photo.jpg'), {type: blob.type}));
+    }
+    await caches.delete('pocket-scanner-share');
+    if (!files.length) throw new Error('empty');
+    busy(`已收到 ${files.length} 張照片，等待掃描引擎…`);
+    await engineReady;
+    if (files.length > 1) await batch(files); else await load(files[0]);
+  } catch (error) {
+    console.warn(error); busy('');
+    status('無法讀取分享的照片，請回相簿再分享一次，或改用「選擇圖片」。', true);
+  }
+}
+takeShared();
 
 function resetPts() {
   const m = .05, w = src.width, h = src.height;
@@ -1037,7 +1065,7 @@ if('serviceWorker' in navigator&&location.protocol!=='file:'){
    C.mount：觸發按鈕放進頁面自己的版面（沿用頁面的 class）；找不到容器才退回浮動 ⚙。
    C.th / C.thd：對話框配色（可寫 var(--頁面變數)）；C.thd 為深色時的覆蓋，C.dk 為判斷深色的選擇器。 */
 (function(){
-var C={"name": "文件掃描", "install": false, "ls": ["docscan."], "idb": [], "cache": ["document-scanner-", "ds-assets-"], "mount": {"sel": "header", "label": "⚙"}, "th": {"bg": "var(--card)", "fg": "var(--fg)", "mu": "var(--mut)", "bd": "var(--line)", "ac": "var(--pri)", "acfg": "#fff", "dan": "#dc2626", "nb": "var(--soft)", "r": "16px"}};
+var C={"name": "文件掃描", "install": false, "ls": ["docscan."], "idb": [], "cache": ["document-scanner-", "ds-assets-", "pocket-scanner-share"], "mount": {"sel": "header", "label": "⚙"}, "th": {"bg": "var(--card)", "fg": "var(--fg)", "mu": "var(--mut)", "bd": "var(--line)", "ac": "var(--pri)", "acfg": "#fff", "dan": "#dc2626", "nb": "var(--soft)", "r": "16px"}};
 if(window.PWAManage)return;
 var dip=null,host,sr,trig,wiping=false;
 var sa=function(){try{return matchMedia('(display-mode: standalone)').matches||navigator.standalone===true}catch(e){return false}};

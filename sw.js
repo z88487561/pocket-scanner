@@ -1,4 +1,4 @@
-const CACHE_NAME = 'document-scanner-v20';
+const CACHE_NAME = 'document-scanner-v21';
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png'];
 // 跨網域靜態資源白名單：只快取這些網址（cache-first），其他跨網域請求一律不攔截
 const CDN_ASSETS = ['https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.9.0-release.1/dist/opencv.js'];
@@ -45,8 +45,27 @@ async function networkFirst(request) {
   }
 }
 
+// 相簿分享進來的照片：先暫存在 Cache，再導回首頁由頁面取出處理
+const SHARE_CACHE = 'pocket-scanner-share';   // 名稱不可用 document-scanner- 開頭，否則更新時會被清掉
+async function receiveShare(request) {
+  let result = 'error';
+  try {
+    const files = (await request.formData()).getAll('photos').filter(f => typeof f !== 'string');
+    await caches.delete(SHARE_CACHE);
+    const cache = await caches.open(SHARE_CACHE);
+    for (let i = 0; i < files.length; i++)
+      await cache.put(`./shared/${i}`, new Response(files[i], {headers: {'Content-Type': files[i].type, 'X-Name': encodeURIComponent(files[i].name)}}));
+    if (files.length) result = '1';
+  } catch (error) { console.warn('Unable to receive shared files:', error); }
+  return Response.redirect(`./?shared=${result}`, 303);
+}
+
 self.addEventListener('fetch', event => {
   const request = event.request;
+  if (request.method === 'POST' && new URL(request.url).href === new URL('./share-target', self.registration.scope).href) {
+    event.respondWith(receiveShare(request));
+    return;
+  }
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   // 模型與推論引擎很大：快取優先。更換檔案時改 ds-assets-v1 名稱
