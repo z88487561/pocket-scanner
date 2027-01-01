@@ -62,10 +62,18 @@ canvas{max-width:100%;height:auto;display:block}
 @keyframes spin{to{transform:rotate(360deg)}}
 .page-tools{display:flex;justify-content:center;gap:4px;margin-top:4px}
 .page-tools button{min-width:29px;min-height:32px;padding:0}
+.page-flag{position:absolute;right:4px;top:5px;background:#b45309;color:#fff;border-radius:20px;padding:1px 5px;font-size:10px}
+.bar [hidden]{display:none!important}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom));z-index:40;display:flex;align-items:center;gap:14px;padding:8px 8px 8px 16px;border-radius:12px;background:#20242c;color:#fff;white-space:nowrap}
+#toast[hidden]{display:none}
+.page-card{cursor:grab;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.page-card.drag{outline:3px solid #315efb;transform:scale(1.06);z-index:5;cursor:grabbing}
+.page-tools button{flex:1}
 </style>
 </head>
 <body>
 <div id="busy" hidden><i></i><span id="busyText"></span></div>
+<div id="toast" role="status" hidden><span id="toastText"></span><button id="undo" type="button">復原</button></div>
 <main>
   <header>
     <div class="brand"><img src="./icon.svg" alt=""><div><h1>文件掃描</h1><p class="subtitle">拍攝、拉正並整理成 PDF</p></div></div>
@@ -83,6 +91,7 @@ canvas{max-width:100%;height:auto;display:block}
     <p class="hint">頁面只會暫存在目前工作階段，匯出 PDF 後請保存檔案。</p>
     <div class="actions">
       <button id="savePdf" type="button" disabled>匯出 PDF（0 頁）</button>
+      <button id="saveAll" type="button" hidden>下載全部 JPG</button>
       <button id="clearPages" type="button" disabled>清除文件</button>
     </div>
   </section>
@@ -182,7 +191,7 @@ async function load(file) {
   if (!file) return;
   try {
     busy('處理圖片中…'); await paint();
-    src = await decode(file); curFile = file; editIndex = -1;
+    src = await decode(file); curFile = file; editIndex = -1; setMode();
     $('homeView').classList.add('hide');
     $('resView').classList.add('hide');
     $('editView').classList.remove('hide');
@@ -204,21 +213,22 @@ async function batch(files) {
     for (let i = 0; i < files.length; i++) {
       busy(`批次處理中 ${i + 1} / ${files.length}`); await paint();
       try {
-        src = await decode(files[i]); curFile = files[i]; editIndex = -1; warped = null;
+        src = await decode(files[i]); curFile = files[i]; editIndex = -1; warped = null; setMode();
         $('homeView').classList.add('hide'); $('resView').classList.add('hide'); $('editView').classList.remove('hide');
         resetPts(); layout();
-        if (!await detect(false)) { pts = [[0, 0], [src.width, 0], [src.width, src.height], [0, src.height]]; check.push(pages.length + 1); }
+        let failedDetect = false;
+        if (!await detect(false)) { pts = [[0, 0], [src.width, 0], [src.width, src.height], [0, src.height]]; failedDetect = true; }
         await paint();
         warp();
         if (!warped) throw new Error('拉正失敗');
-        pages.push(await makePage()); updatePages();
+        const page = await makePage(); page.failed = failedDetect; if (failedDetect) check.push(page); pages.push(page); updatePages();
       } catch (error) { console.warn(error); failed.push(files[i].name); }
     }
   } finally {
     busy(''); $('file').value = '';
   }
-  returnToPicker(`批次完成，共 ${pages.length} 頁。點縮圖可重新調整。` +
-    (check.length ? `第 ${check.join('、')} 頁未偵測到邊緣（使用整張）。` : '') +
+  returnToPicker(`批次完成，共 ${pages.length} 頁。點縮圖可重新調整，長按拖拉可排序。` +
+    (check.length ? `${check.length} 頁未偵測到邊緣，已在縮圖標示「待確認」。` : '') +
     (failed.length ? `無法處理：${failed.join('、')}` : ''));
 }
 async function makePage() {
@@ -226,9 +236,29 @@ async function makePage() {
   const shrink = z => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(o.width * z)); c.height = Math.max(1, Math.round(o.height * z)); c.getContext('2d').drawImage(o, 0, 0, c.width, c.height); return c; };
   const full = shrink(k), thumb = shrink(Math.min(1, 360 / Math.max(o.width, o.height)));
   const blob = await new Promise((ok, no) => full.toBlob(x => x ? ok(x) : no(new Error('頁面影像編碼失敗。')), 'image/jpeg', .92));
-  const page = { blob, thumb, file: curFile, width: full.width, height: full.height };
+  const set = { pts: pts.map(p => [...p]), rot, filter, levels: ['scanLevel','formFade','formEmph','bwLevel'].map(id => $(id).value) };
+  const page = { blob, thumb, set, file: curFile, width: full.width, height: full.height };
   full.width = full.height = 0;   // 立即釋放記憶體
   return page;
+}
+// 編輯舊頁面時只顯示「儲存此頁」
+function setMode() {
+  dropTrash();   // 離開首頁清單後不再提供復原，避免插入位置錯亂
+  const editing = editIndex >= 0;
+  ['btnNext','btnReplaceEdit','btnReplaceResult'].forEach(id => $(id).hidden = editing);
+  $('btnAddPage').textContent = editing ? '儲存此頁' : '加入 PDF 並掃下一張';
+  $('btnAddPage').classList.toggle('pri', editing);
+}
+async function openPage(index) {
+  const page = pages[index];
+  try { src = await decode(page.file); } catch (error) { status('圖片讀取失敗。', true); return; }
+  curFile = page.file; editIndex = index;
+  const { set } = page;
+  pts = set.pts.map(p => [...p]); rot = set.rot; filter = set.filter;
+  ['scanLevel','formFade','formEmph','bwLevel'].forEach((id, i) => $(id).value = set.levels[i]);
+  setMode();
+  $('homeView').classList.add('hide'); $('resView').classList.add('hide'); $('editView').classList.remove('hide');
+  layout(); warp();
 }
 $('file').addEventListener('change', e => { const f = [...e.target.files]; if (f.length > 1) batch(f); else load(f[0]); });
 $('cam').addEventListener('change', e => load(e.target.files[0]));
@@ -633,7 +663,7 @@ function warp() {
   } finally {
     [m,dst,a,b,M].forEach(value=>{if(value)value.delete();});
   }
-  rot=0;filter=savedFilter();
+  if(editIndex<0){rot=0;filter=savedFilter();}
   document.querySelectorAll('.flt').forEach(x=>x.classList.toggle('on',x.dataset.f===filter));
   $('editView').classList.add('hide');$('homeView').classList.add('hide');$('resView').classList.remove('hide');
   render();status(`拉正完成：${w} × ${h} px`);
@@ -648,7 +678,8 @@ $('btnFull').addEventListener('click',()=>{
 });
 $('btnBack').addEventListener('click',()=>{$('resView').classList.add('hide');$('editView').classList.remove('hide');layout();});
 function returnToPicker(message) {
-  editIndex=-1;
+  editIndex=-1;setMode();
+  [['scanLevel','level'],['formFade','fade'],['formEmph','emph'],['bwLevel','bw2']].forEach(([id,key])=>$(id).value=pref(key,$(id).defaultValue||$(id).value));
   src=null;warped=null;pts=[];rot=0;filter=savedFilter();
   $('resView').classList.add('hide');$('editView').classList.add('hide');$('homeView').classList.remove('hide');
   if(message)status(message);
@@ -842,35 +873,108 @@ function downloadCanvas(canvas,name,type='image/jpeg',onDownloaded) {
 }
 $('btnSave').addEventListener('click',()=>downloadCanvas($('out'),`scan_${Date.now()}.jpg`));
 
+// 刪除後幾秒內可復原；連續刪除可依序復原
+let trash = [], trashTimer = 0;
+function showToast() {
+  clearTimeout(trashTimer);
+  $('toast').hidden = !trash.length;
+  if (!trash.length) return;
+  $('toastText').textContent = `已刪除 ${trash.length} 頁`;
+  trashTimer = setTimeout(dropTrash, 6000);
+}
+function dropTrash() { trash = []; showToast(); }
+function removePage(index) {
+  trash.push({ page: pages.splice(index, 1)[0], index });
+  updatePages(); showToast();
+}
+$('undo').addEventListener('click', () => {
+  const last = trash.pop();
+  if (!last) return;
+  pages.splice(Math.min(last.index, pages.length), 0, last.page);
+  updatePages(); showToast();
+});
+// 拖拉排序：滑鼠直接拖；觸控先長按，避免和捲動衝突。用 CSS order 換位，不搬動節點
+let dragging = false, dragEnded = 0;
+document.addEventListener('touchmove', e => { if (dragging) e.preventDefault(); }, { passive: false });
+function dragSort(card, holder) {
+  card.addEventListener('contextmenu', e => e.preventDefault());
+  card.addEventListener('dragstart', e => e.preventDefault());
+  card.addEventListener('click', e => { if (Date.now() - dragEnded < 400) { e.stopPropagation(); e.preventDefault(); } }, true);
+  card.addEventListener('pointerdown', e => {
+    if (dragging || e.button !== 0 || e.target.closest('button')) return;
+    const x = e.clientX, y = e.clientY, touch = e.pointerType !== 'mouse';
+    let list, timer = touch ? setTimeout(start, 300) : 0;
+    function start() {
+      dragging = true; card.classList.add('drag');
+      list = [...holder.children].sort((p, q) => p.style.order - q.style.order);
+      if (navigator.vibrate) navigator.vibrate(20);
+    }
+    function move(ev) {
+      if (ev.pointerId !== e.pointerId) return;
+      if (!dragging) {
+        if (Math.hypot(ev.clientX - x, ev.clientY - y) < 8) return;
+        if (touch) return end(ev);   // 長按前就滑動＝捲動畫面
+        start();
+      }
+      const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.page-card');
+      if (!over || over === card) return;
+      const to = list.indexOf(over);
+      list.splice(list.indexOf(card), 1); list.splice(to, 0, card);
+      list.forEach((c, i) => { c.style.order = i; c.querySelector('.page-no').textContent = i + 1; });
+    }
+    function end(ev) {
+      if (ev.pointerId !== e.pointerId) return;
+      clearTimeout(timer);
+      removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+      if (!dragging) return;
+      dragging = false; dragEnded = Date.now();
+      pages = list.map(c => c.page); updatePages();
+    }
+    addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+  });
+}
 function updatePages() {
   const holder=$('pages');holder.replaceChildren();
   pages.forEach((page,index)=>{
     const card=document.createElement('div');card.className='page-card';
     const thumb=page.thumb;thumb.title='點一下重新調整';thumb.style.cursor='pointer';
-    thumb.onclick=async()=>{await load(page.file);editIndex=index;};
+    thumb.onclick=()=>busyRun('開啟頁面中…',()=>openPage(index));
     const no=document.createElement('span');no.className='page-no';no.textContent=String(index+1);
     const tools=document.createElement('div');tools.className='page-tools';
     const tool=(text,label,off,fn)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.setAttribute('aria-label',label);b.disabled=off;b.onclick=fn;tools.append(b);};
-    const move=d=>{[pages[index],pages[index+d]]=[pages[index+d],pages[index]];updatePages();};
-    tool('◀',`第 ${index+1} 頁往前移`,index===0,()=>move(-1));
-    tool('✕',`刪除第 ${index+1} 頁`,false,()=>{if(!confirm(`刪除第 ${index+1} 頁？`))return;pages.splice(index,1);updatePages();status('已刪除頁面。');});
-    tool('▶',`第 ${index+1} 頁往後移`,index===pages.length-1,()=>move(1));
-    card.append(thumb,no,tools);holder.append(card);
+    tool('✕',`刪除第 ${index+1} 頁`,false,()=>{removePage(index);});
+    card.append(thumb,no,tools);
+    card.page=page;dragSort(card,holder);
+    if(page.failed){const f=document.createElement('span');f.className='page-flag';f.textContent='待確認';card.append(f);}holder.append(card);
   });
+  $('saveAll').hidden=pages.length<2;$('saveAll').textContent=`下載全部 JPG（${pages.length} 張）`;
   $('savePdf').disabled=pages.length===0;$('clearPages').disabled=pages.length===0;
   $('savePdf').textContent=`匯出 PDF（${pages.length} 頁）`;
 }
 $('btnAddPage').addEventListener('click',()=>busyRun('加入頁面中…',async()=>{
   const page=await makePage();
-  if(editIndex>=0&&editIndex<pages.length)pages[editIndex]=page;else pages.push(page);
-  editIndex=-1;updatePages();
-  returnToPicker(`已加入 PDF 第 ${pages.length} 頁，可繼續拍攝或匯出 PDF。`);
+  const at=editIndex;
+  if(at>=0&&at<pages.length)pages[at]=page;else pages.push(page);
+  updatePages();
+  returnToPicker(at>=0?`已儲存第 ${at+1} 頁。`:`已加入第 ${pages.length} 頁，可繼續拍攝或匯出。`);
 }));
 $('clearPages').addEventListener('click',()=>{
   if(!pages.length)return;
   if(!confirm('確定清除目前文件的所有頁面？'))return;
-  pages=[];updatePages();status('文件頁面已清除。');
+  pages=[];dropTrash();updatePages();status('文件頁面已清除。');
 });
+
+$('saveAll').addEventListener('click',()=>busyRun('下載中…',async()=>{
+  const stamp=Date.now();
+  for(let i=0;i<pages.length;i++){
+    busy(`下載中 ${i+1} / ${pages.length}`);
+    const url=URL.createObjectURL(pages[i].blob),a=document.createElement('a');
+    a.href=url;a.download=`scan_${stamp}_${String(i+1).padStart(2,'0')}.jpg`;a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),10000);
+    await new Promise(r=>setTimeout(r,500));   // 間隔太短時瀏覽器可能漏掉檔案
+  }
+  status(`已送出 ${pages.length} 張下載。`);
+}));
 
 async function exportPdf() {
   if(!pages.length)return;
